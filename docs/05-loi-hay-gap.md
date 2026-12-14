@@ -2,10 +2,11 @@
 
 Nguồn: **60 bài nộp** (23 bài tập), trong đó **35 bài nộp không AC** (WA 21, CE 6, NL 4, RE 2, LIMIT 1, IE 1).
 Với mỗi bài tập, mình so code lần nộp lỗi với lần nộp sau đó (chính là chỗ bạn sửa) và đọc test thất bại.
-Mã `#id` là số thứ tự bài nộp. Sắp xếp theo mức hay gặp.
+Mã `#id` là số thứ tự bài nộp. Sắp xếp theo mức hay gặp. Mục 0 là ghi chú viết tay của bạn.
 
 | # | Nhóm lỗi | Số bài nộp bị ảnh hưởng | Bài |
 |---|---|---|---|
+| 0 | [Ghi chú tay của bạn](#0-ghi-chú-tay-của-bạn-gõ-lại-từ-3-trang-vở-nhóm-theo-chủ-đề) | (từ vở) | mọi bài |
 | 1 | [Lỗi biên dịch: gõ nhầm, thói quen C++](#1-lỗi-biên-dịch-gõ-nhầm-và-thói-quen-c) | 6 CE + 2 cảnh báo bị bỏ qua | tcp-echo, tcp-accept-close, thread-echo, byte-order, io-strtod-check |
 | 2 | [Kiểm tra dữ liệu vào quá lỏng hoặc sai](#2-kiểm-tra-dữ-liệu-vào-quá-lỏng-hoặc-sai) | 12 | mock-order-tcp, fly-auth, io-* |
 | 3 | [Server không mở cổng hoặc không nhận kịp client](#3-server-không-mở-cổng-hoặc-không-nhận-kịp-client) | 5 | tcp-echo, select-echo, select-two-ports, thread-echo |
@@ -14,6 +15,92 @@ Mã `#id` là số thứ tự bài nộp. Sắp xếp theo mức hay gặp.
 | 6 | [Server đầy: gửi 500 nhưng không đóng, không trả chỗ](#6-server-đầy-gửi-500-nhưng-không-đóng-và-không-trả-chỗ) | 1 | fly-auth |
 | 7 | [Đa luồng: dữ liệu dùng chung và đối số luồng](#7-đa-luồng-biến-dùng-chung-và-đối-số-luồng) | 1 | thread-echo |
 | 8 | [Mảng nhỏ hơn dữ liệu (cắt chuỗi, tràn mảng)](#8-mảng-nhỏ-hơn-dữ-liệu) | 4 | fly-auth, mock-order-tcp |
+
+---
+
+## 0. Ghi chú tay của bạn (gõ lại từ 3 trang vở, nhóm theo chủ đề)
+
+Mỗi dòng là một điều bạn đã tự ghi sau khi mắc lỗi. Dấu `→ mục N` chỉ chỗ bên dưới có ví dụ code chi tiết hơn.
+
+### Vòng xử lý request
+- Nhớ `continue` sau một request không hợp lệ (đã gửi mã lỗi rồi thì không chạy tiếp xuống phần xử lý).
+- `close` rồi mới `break`. → mục 6
+- Lưu ý thứ tự xử lý request và trả response (kiểm tra cú pháp → đăng nhập → tồn tại → trạng thái, rồi mới sửa dữ liệu).
+- Server nên phản hồi lại **mọi** trường hợp request, không để client phải chờ trong im lặng ở bất kỳ trường hợp nào.
+- Tham số phải hợp lệ (có hàm kiểm tra theo format đề cho). → mục 2
+
+### Khóa (`mutex`)
+- Bất kỳ thao tác nào trên tài nguyên chung (kể cả **đọc**) đều phải `lock` trước. → mục 7
+- Không được `return`, `break`, `continue`... giữa hai dòng `lock` và `unlock` (return khi đang giữ lock sẽ gây deadlock).
+
+```c
+pthread_mutex_lock(&lock);
+bool occupied = slot_status[x];        // đọc cũng nằm trong lock
+if (!occupied) slot_status[x] = true;
+pthread_mutex_unlock(&lock);           // unlock xong mới return / send / continue
+if (occupied) { send_str(fd, "409 ...\n"); return true; }
+```
+
+### Bộ nhớ, file, luồng
+- Dùng xong bộ nhớ cấp phát động phải `free`.
+- Mở file xong phải đóng. Không nhầm `close` (socket / fd) với `fclose` (`FILE *`).
+- `handle_client` nhớ `return NULL`.
+- Chú ý xem các luồng đã thoát hết chưa.
+- Chỗ nào không dùng thì xóa luôn, vì nó có thể chứa bug (biến thừa như `skipping`, `can_send`, hàm không gọi).
+
+### Buffer và `recv`
+- Không quên gán cuối buffer `= '\0'` sau khi `recv` (`buffer[bytes_recv] = '\0'`, hoặc `buffer[buffered_len] = '\0'` khi ghép dòng). → mục 4
+- Không `recv` đè lên đầu buffer khi xử lý phân mảnh: `recv(fd, buf + buffered_len, ...)`. → mục 4
+- `MAX_BUFFER` phải đủ cho độ dài dữ liệu. → mục 4, 8
+- Chú ý vị trí khai báo của các biến đếm, cờ... khi có vòng lặp: biến phải sống qua nhiều lần lặp thì khai báo **ngoài** vòng. → mục 4
+- Cẩn thận giá trị khởi tạo của cờ, không nhầm lẫn `true` / `false`.
+- Khi đọc buffer mà không phải hàm điền dữ liệu đã ghi vào đó, cần khởi tạo `buffer = ""`, nếu không buffer giữ nguyên rác trên stack và bạn sẽ đọc phải nó. Chuỗi rỗng thì `str[0] = '\0';`.
+
+### `strlen`, `fgets`, `read`
+- `strlen` chỉ đếm từ đầu mảng đến khi gặp `'\0'`. Nếu muốn in ra tất cả các byte nhận được thì truyền `bytes_recv`, đừng truyền `strlen`. → mục 5
+
+```c
+fwrite(buffer, sizeof(char), bytes_recv, stdout);        // ĐÚNG
+fwrite(buffer, sizeof(char), strlen(buffer), stdout);    // SAI nếu có byte 0x00
+```
+
+- Dùng `read` thay cho `fgets` để biết đã nhận được bao nhiêu byte: `read` trả về `ssize_t n` là số byte; `fgets` trả về con trỏ tới buffer, dùng `strlen()` chưa chắc lấy đủ toàn bộ số byte. → mục 5
+- `fgets` trả về con trỏ trỏ vào buffer; nếu hết dữ liệu hoặc lỗi thì trả `NULL` → cần kiểm tra con trỏ đó để biết đã đọc hết đầu vào chưa.
+
+```c
+char *fgets(char *buff, int size, FILE *fp);
+//  - đọc tối đa size - 1 byte, dừng sau khi đọc '\n', luôn thêm '\0' ở cuối
+//  - giữ lại '\n' trong buff nếu gặp nó
+//  - trả về buff (NULL nếu hết dữ liệu)
+if (fgets(in, sizeof(in), stdin) == NULL) break;
+```
+
+### `send`/`recv` và `read`/`write`
+- `send()` và `recv()` chỉ dùng cho socket, nên có thêm tham số `flags` để điều khiển việc gửi và nhận.
+- `read()` và `write()` dùng cho mọi file descriptor (file, pipe, stdin, socket) nên không có tham số đó.
+
+### Điều kiện
+- Trong vế điều kiện, đặt các dấu `()` cẩn thận để không bị sai logic (`&&` ưu tiên hơn `||`). → mục 1, 2c
+
+### Thoát chương trình
+- Nếu đề bài yêu cầu thoát khi mất kết nối thì `exit` thay vì `break` (luồng phụ `break` chỉ kết thúc luồng đó, chương trình vẫn chờ). → mục 5
+
+### Địa chỉ và cổng
+- IP: `127.0.0.1`. Port ví dụ: `8080`.
+- Khi chọn cổng nên lấy số trong khoảng 1024–49151. Cổng dưới 1024 cần quyền root.
+- Không nhận nhầm tham số dòng lệnh khác thành cổng: đọc kỹ đề xem tham số nào ở vị trí nào.
+
+```c
+// ./server <port> <N>      -> port = argv[1], N = argv[2]
+addr.sin_port = htons(atoi(argv[1]));   // ĐÚNG
+int limit = atoi(argv[2]);
+
+// ./client <server_ip> <port>   -> ip = argv[1], port = argv[2]  (ngược với server!)
+addr.sin_port = htons(atoi(argv[2]));
+addr.sin_addr.s_addr = inet_addr(argv[1]);
+
+// kiểm tra argc đúng số tham số của đề: server <port> <N> -> argc != 3; client <ip> <port> -> argc != 3
+```
 
 ---
 
