@@ -18,6 +18,9 @@ Rồi làm theo **[docs/01-quy-trinh-thi.md](docs/01-quy-trinh-thi.md)**.
 templates/                 KHUNG CODE = bài đặt hàng (đề 1) tự làm trên SurfNeP
   server.c                 pthread + mutex, ghép/cắt dòng TCP, giới hạn 32 client
   client.c                 fgets -> gửi -> đọc phản hồi, LIST đọc tới END
+de-thi-thu/                9 BÀI CÙNG DẠNG 3 đề thầy (order, bank, library, parking, payment, booking, flight, seat-hold,
+                           kick-session): đề + server/client + đã chấm AC. Bài 01 (đề bạn đã nộp) và 04 = code CỦA BẠN
+                           đã sửa lỗi; 02,03,05–09 do Claude viết theo khung của bạn — xem de-thi-thu/README.md
 examples/                  LỜI GIẢI ĐỀ 2, 3 viết theo cùng khung (đã kiểm thử) — xem examples/README.md
   cinema/   parking/
 docs/
