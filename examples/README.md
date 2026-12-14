@@ -13,6 +13,7 @@ cd examples/parking && make -f ../../Makefile && ./server 9000
 |---|---|---|
 | `cinema/` | 2 — Đặt vé 20 ghế, `BOOK s1 s2 …` | có mật khẩu + `int *acc`; không lời chào; `strtok_r` cho số tham số thay đổi; "tất cả hoặc không"; liệt kê ghế trùng; ghế giữ nguyên sau QUIT |
 | `parking/` | 3 — Bãi xe 20 vị trí | **code của bạn đã sửa lỗi**: `acc`/`slot` theo từng kết nối, `Account.used` cho 1 tài khoản = 1 client, cuối `handle_client` trả tài khoản + vị trí |
+| `dang_ky_dang_nhap_toi_da_N_client/` | Đăng ký / đăng nhập, tối đa N client (`./server <port> <N>`) | **code của bạn đã sửa lỗi**: `accounts.txt`, `in_use` cho 1 tài khoản = 1 phiên, lời chào `100 OK WELCOME` / `500 FULL`; client viết theo khung của bạn (đọc lời chào, mã thành công `100`) |
 
 Client của 2 đề cùng kiểu (không lời chào, mọi phản hồi 1 dòng); `parking/client.c` là client của bạn đã sửa.
 

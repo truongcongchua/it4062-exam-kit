@@ -1,4 +1,4 @@
-// TODO: tự #include các thư viện cần dùng (gợi ý: arpa/inet, stdio, stdlib, string, sys/select, sys/socket, unistd)
+// SERVER đăng ký / đăng nhập, tối đa N client (code của bạn đã sửa lỗi; các chỗ sửa đánh dấu [SỬA])
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,7 +22,9 @@ int initAccs(char *src) {
     FILE* f = fopen(src, "r");
     if (f == NULL) return 0;
     int count = 0;
-    while (count < MAX_ACCOUNTS && (fscanf(f, "%s %s", accounts[count].user, accounts[count].pass) == 2)) {
+    // [SỬA] %39s: bản cũ %s không giới hạn, dòng trong accounts.txt dài hơn 39 ký tự sẽ tràn mảng user[40]/pass[40]
+    while (count < MAX_ACCOUNTS && (fscanf(f, "%39s %39s", accounts[count].user, accounts[count].pass) == 2)) {
+        accounts[count].in_use = false;
         count++;
     }
     fclose(f);
@@ -34,9 +36,15 @@ int send_str(int client_socket, char *s) {
 }
 
 int appendAccToFile(char *filename, char* user, char *pass) {
-    FILE *f = fopen(filename, "a");
+    FILE *f = fopen(filename, "a+");
     if (f == NULL) return 0;
 
+    // [SỬA] tệp cũ không kết thúc bằng '\n' thì dòng mới sẽ dính vào dòng cuối ("an 1234binh abcd")
+    if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > 0) {
+        fseek(f, -1, SEEK_END);
+        if (fgetc(f) != '\n') fputc('\n', f);
+        fseek(f, 0, SEEK_END);
+    }
     fprintf(f, "%s %s\n", user, pass);
 
     fflush(f);
@@ -81,11 +89,14 @@ bool process_line(int client_socket, char *line, int *session_acc) {
             return true;
         }
         pthread_mutex_lock(&lock);
-        if (number_of_account == MAX_ACCOUNTS) {
+        if (find_account(p1) != -1) {
+            send_str(client_socket, "200 USERNAME IN USE\n");
             pthread_mutex_unlock(&lock);
             return true;
         }
-        if (find_account(p1) != -1) {
+        // [SỬA] bản cũ: đủ 1000 tài khoản thì unlock + return mà KHÔNG trả lời -> client chờ mãi;
+        // và kiểm tra này đặt trước find_account nên tên trùng cũng không được trả lời. Dùng đúng thứ tự cú pháp -> trùng -> ghi.
+        if (number_of_account == MAX_ACCOUNTS) {
             send_str(client_socket, "200 USERNAME IN USE\n");
             pthread_mutex_unlock(&lock);
             return true;
@@ -124,7 +135,7 @@ bool process_line(int client_socket, char *line, int *session_acc) {
         accounts[acc].in_use = true;
         pthread_mutex_unlock(&lock);
 
-        char mes[64];
+        char mes[128];
         snprintf(mes, sizeof(mes), "100 OK %s\n", p1);
         send_str(client_socket, mes);
         *session_acc = acc;
@@ -153,7 +164,7 @@ bool process_line(int client_socket, char *line, int *session_acc) {
             send_str(client_socket, "204 LOGIN FIRST\n");
             return true;
         }
-        char mes[64];
+        char mes[128];
         snprintf(mes, sizeof(mes), "100 OK %s\n", accounts[*session_acc].user);
         send_str(client_socket, mes);
     }
@@ -162,7 +173,7 @@ bool process_line(int client_socket, char *line, int *session_acc) {
             send_str(client_socket, "201 INVALID\n");
             return true;
         }
-        
+
         send_str(client_socket, "100 OK\n");
         return false;
     }
@@ -182,7 +193,6 @@ void *handle_client(void *arg) {
     bool client_quit = false;
     bool skipping = false;
 
-    // TODO: ghép dòng cho từng client; REGISTER / LOGIN / LOGOUT / WHOAMI / QUIT theo đề
     while (1) {
         int bytes_recv = recv(client_socket, recv_buff + buffered_len, sizeof(recv_buff) - buffered_len - 1, 0);
         if (bytes_recv <= 0) break;
@@ -208,7 +218,7 @@ void *handle_client(void *arg) {
             *line_end = '\0';
 
             if (line_end > line_start && line_end[-1] == '\r') line_end[-1] = '\0';
-            
+
             if (!process_line(client_socket, line_start, &session_acc)) {
                 client_quit = true;
                 break;
@@ -228,13 +238,15 @@ void *handle_client(void *arg) {
         }
     }
 
-    close(client_socket);
+    // [SỬA] trả tài khoản + chỗ TRƯỚC khi close. Bản cũ close trước: client vừa thấy kết nối đóng
+    // đã kết nối lại và LOGIN cùng tài khoản thì nhận nhầm "207 ALREADY LOGGED IN" (hoặc "500 FULL").
     pthread_mutex_lock(&lock);
     if (session_acc != -1) {
         accounts[session_acc].in_use = false;
     }
     number_of_client--;
     pthread_mutex_unlock(&lock);
+    close(client_socket);
 
     return NULL;
 }
@@ -245,20 +257,21 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     int limit = atoi(argv[2]);
-    (void)limit;
     number_of_client = 0;
     number_of_account = 0;
 
-    // TODO: nạp accounts.txt (fopen + fscanf/fgets)
     pthread_mutex_lock(&lock);
     number_of_account = initAccs("accounts.txt");
     pthread_mutex_unlock(&lock);
 
-    // TODO: socket lắng nghe; "100 OK WELCOME" hoặc "500 FULL" theo giới hạn N
     int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (listener == -1) {
         exit(EXIT_FAILURE);
     }
+
+    // [SỬA] chạy lại server ngay sau khi tắt không bị "bind: Address already in use" (cổng còn TIME_WAIT)
+    int yes = 1;
+    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -269,32 +282,29 @@ int main(int argc, char *argv[]) {
         close(listener);
         exit(EXIT_FAILURE);
     }
-    listen(listener, atoi(argv[2]));
+    listen(listener, limit > 0 ? limit : 1);
     while (1) {
         int client_socket = accept(listener, NULL, NULL);
         if (client_socket == -1) continue;
 
-        int *arg = malloc(sizeof(int));
-        *arg = client_socket;
-
+        // [SỬA] kiểm tra + tăng đếm trong lock, nhưng gửi lời chào/500 FULL SAU khi unlock (không send khi đang giữ lock)
         pthread_mutex_lock(&lock);
-        if (number_of_client + 1 > atoi(argv[2])) {
-            send_str(client_socket, "500 FULL\n");
-            pthread_mutex_unlock(&lock);
-            close(client_socket);
-            free(arg);
-            continue;
-        }
-        else {
-            number_of_client++;
-            send_str(client_socket, "100 OK WELCOME\n");
-        }
+        bool full = (number_of_client + 1 > limit);
+        if (!full) number_of_client++;
         pthread_mutex_unlock(&lock);
 
+        if (full) {
+            send_str(client_socket, "500 FULL\n");
+            close(client_socket);
+            continue;
+        }
+        send_str(client_socket, "100 OK WELCOME\n");
+
+        int *arg = malloc(sizeof(int));
+        *arg = client_socket;
         pthread_t thread;
         pthread_create(&thread, NULL, handle_client, arg);
         pthread_detach(thread);
     }
-    // TODO: REGISTER thành công phải ghi nối vào accounts.txt ngay (fopen "a", fprintf, fclose)
     return 0;
 }
