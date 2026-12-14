@@ -1,16 +1,13 @@
-# IT4062 — Bộ tài liệu thi giữa kỳ (TCP/UDP client–server bằng C)
+# IT4062 — Bộ tài liệu thi giữa kỳ (TCP client–server bằng C, pthread)
 
-Dạng đề: *"Xây dựng server/client TCP (hoặc UDP) phục vụ tối đa N client cho bài toán X"* —
+Dạng đề: *"Xây dựng server/client TCP phục vụ tối đa 32 client cho bài toán X"* —
 đăng nhập, xem danh sách, đặt/mua/chiếm tài nguyên dùng chung, mã lỗi kiểu `200 OK` / `400 BAD_REQUEST`.
 
 ## Bắt đầu trong phòng thi
 
 ```bash
 git clone https://github.com/<tài-khoản>/it4062-exam-kit.git && cd it4062-exam-kit
-mkdir bailam
-cp templates/server_thread.c bailam/server.c
-cp templates/client.c        bailam/client.c
-cp Makefile bailam/ && cd bailam && make
+mkdir bailam && cp templates/server.c templates/client.c Makefile bailam/ && cd bailam && make
 ```
 
 Rồi làm theo **[docs/01-quy-trinh-thi.md](docs/01-quy-trinh-thi.md)**.
@@ -18,22 +15,18 @@ Rồi làm theo **[docs/01-quy-trinh-thi.md](docs/01-quy-trinh-thi.md)**.
 ## Nội dung
 
 ```
-templates/                 KHUNG CODE — chỉ sửa chỗ đánh dấu [SỬA]
-  server_thread.c          TCP, pthread + 1 mutex toàn cục        (khuyên dùng)
-  server_select.c          TCP, select() 1 luồng                  (PHẦN 1/2 giống hệt bản thread)
-  client.c                 TCP hỏi/đáp: đọc theo dòng, khối nhiều dòng tới END
-  client_select.c          TCP, nghe bàn phím + socket cùng lúc (server gửi bất chợt)
-  udp_server.c             UDP, phiên theo địa chỉ người gửi
-  udp_client.c             UDP, timeout 1s + gửi lại 3 lần
-examples/                  LỜI GIẢI 3 ĐỀ THI THỬ (đã kiểm thử) — xem examples/README.md
-  order/   cinema/   parking/
+templates/                 KHUNG CODE = bài đặt hàng (đề 1) tự làm trên SurfNeP
+  server.c                 pthread + mutex, ghép/cắt dòng TCP, giới hạn 32 client
+  client.c                 fgets -> gửi -> đọc phản hồi, LIST đọc tới END
+examples/                  LỜI GIẢI ĐỀ 2, 3 viết theo cùng khung (đã kiểm thử) — xem examples/README.md
+  cinema/   parking/
 docs/
   01-quy-trinh-thi.md      120 phút làm gì, checklist, thang điểm ↔ khung
-  02-chuoi-trong-c.md      strcmp, sscanf, strtok, strtol, snprintf, strchr, memmove... + bẫy
-  03-socket-pthread-select.md   tra nhanh API mạng, mutex, select, SIGPIPE
-  04-mau-xu-ly-lenh.md     12 mẫu nghiệp vụ: login 1 client, tất cả-hoặc-không, sở hữu,
-                           giải phóng khi rớt mạng, khối END / đếm dòng, broadcast, lịch sử...
-  05-loi-hay-gap.md        lỗi thật từ bài luyện + lỗi kinh điển
+  02-chuoi-trong-c.md      strcmp, sscanf, strtok_r, strtol, snprintf, strchr, memmove... + bẫy
+  03-socket-pthread.md     tra nhanh API socket, pthread, mutex, SIGPIPE
+  04-mau-xu-ly-lenh.md     mẫu nghiệp vụ: mật khẩu, 1 tài khoản 1 client, tất cả-hoặc-không,
+                           sở hữu, giải phóng khi rớt mạng, nhiều dòng, broadcast, lịch sử...
+  05-loi-hay-gap.md        lỗi đã gặp khi luyện + lỗi kinh điển
   06-kiem-thu.md           nc, /dev/tcp, gdb, danh sách ca thử
 tools/                     bash thuần (không cần nc)
   flood.sh                 mở 33 kết nối — thử giới hạn 32 client
@@ -42,19 +35,16 @@ tools/                     bash thuần (không cần nc)
 Makefile                   make / make debug (ASan) / make clean
 ```
 
-## Cấu trúc khung server (giống nhau ở cả 2 bản)
+## Cấu trúc `templates/server.c`
 
-| Phần | Nội dung | Sửa? |
-|---|---|---|
-| hằng số | `MAX_CLIENTS`, `GREETING` (lời chào hoặc `NULL`), `BUSY_MSG` (client thứ 33) | **có** |
-| `Session` | trạng thái riêng mỗi kết nối: `fd`, `logged_in`, `acc`, bộ đệm dòng | thêm trường nếu cần |
-| PHẦN 0 | `send_str`, `sendf` (kiểu printf), `split` (tách từ), `parse_int` (số chặt chẽ) | không |
-| PHẦN 1 | dữ liệu dùng chung + `init_data()` | **có** |
-| PHẦN 2 | `handle_command()` xử lý 1 dòng; `on_disconnect()` dọn dẹp | **có** |
-| PHẦN 3 | socket/bind/listen/accept, giới hạn 32, ghép/cắt dòng TCP, bỏ `\r`, SIGPIPE | không |
-
-Bản thread khoá mutex **bao quanh mỗi lần gọi `handle_command`** → mọi lệnh nguyên tử, không thể
-bán âm kho hay 2 người cùng đặt 1 ghế, và `return` giữa chừng không bao giờ quên `unlock`.
+| Hàm | Việc |
+|---|---|
+| `create_accounts`, `create_stocks` | khởi tạo dữ liệu (user01..user32, P01–P03) |
+| `authenticate`, `is_valid_user`, `is_valid_id`, `is_valid_quant` | kiểm tra tham số |
+| `send_str` | gửi chuỗi (`MSG_NOSIGNAL`: client tắt ngang không làm chết server) |
+| `process_line` | xử lý 1 dòng lệnh; `return false` = đóng kết nối |
+| `handle_client` | luồng cho mỗi client: gửi lời chào, ghép bộ đệm, cắt từng dòng, bỏ `\r` |
+| `main` | socket/bind/listen/accept, từ chối client thứ 33, tạo luồng |
 
 ## Biên dịch & chạy
 

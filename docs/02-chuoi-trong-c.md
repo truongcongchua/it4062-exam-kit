@@ -98,8 +98,8 @@ while (tok != NULL && argc < 32) {
 ```
 
 - `strtok` **sửa** chuỗi gốc (chèn `'\0'`) → không dùng trên chuỗi hằng `"..."`.
-- `strtok` dùng biến static bên trong → **không an toàn đa luồng**. Trong khung `server_thread.c`
-  mọi lệnh chạy dưới 1 mutex nên vẫn ổn. Nếu tự gọi ngoài lock → dùng `strtok_r`:
+- `strtok` dùng biến static bên trong → **không an toàn đa luồng**. Trong `process_line` (chạy song song nhiều luồng)
+  phải dùng `strtok_r`:
 
 ```c
 char *save;
@@ -121,7 +121,7 @@ sscanf(line, "%7[^|]|%31[^|]|%lld|%d", id, name, &price, &stock);  // %[^|] = đ
 int x = atoi("42");        // 42 — nhưng atoi("4x") = 4, atoi("abc") = 0: KHÔNG báo lỗi
 ```
 
-**Cách chắc chắn (dùng trong khung):** mọi ký tự là chữ số, giới hạn độ dài để không tràn `int`:
+**Cách chắc chắn (như `is_valid_quant` trong khung):** mọi ký tự là chữ số, giới hạn độ dài để không tràn `int`:
 
 ```c
 int parse_int(const char *s, int *out) {

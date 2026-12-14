@@ -1,4 +1,4 @@
-# Tra nhanh API mạng: socket · pthread · select
+# Tra nhanh API mạng: socket · pthread
 
 ## Server TCP — 5 bước
 
@@ -61,7 +61,7 @@ int n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&from, &flen)
 sendto(sock, reply, strlen(reply), 0, (struct sockaddr *)&from, sizeof(from));  // trả về người gửi
 // client: sendto(địa chỉ server) rồi recvfrom(..., NULL, NULL)
 ```
-1 `sendto` = đúng 1 `recvfrom` (giữ ranh giới), nhưng có thể **mất gói** → client cần timeout (`select` có `timeval`).
+1 `sendto` = đúng 1 `recvfrom` (giữ ranh giới), nhưng có thể **mất gói** → client cần timeout + gửi lại.
 
 ---
 
@@ -85,7 +85,7 @@ pthread_detach(tid);            // tự giải phóng khi luồng kết thúc (k
 ```
 
 **Sai kinh điển:** `pthread_create(&tid, NULL, worker, &fd);` — `fd` là biến của vòng lặp `accept`,
-client sau ghi đè trước khi luồng kịp đọc → 2 luồng cùng 1 fd. Khung dùng con trỏ tới ô `sessions[i]` riêng.
+client sau ghi đè trước khi luồng kịp đọc → 2 luồng cùng 1 fd. Khung `malloc` 1 `int` riêng cho mỗi luồng (`int *arg`).
 
 ### Mutex
 
@@ -99,58 +99,18 @@ pthread_mutex_unlock(&lock);
 ```
 
 - **Mọi** nhánh `return`/`break` trong vùng lock phải `unlock` trước → nếu không: deadlock lần sau.
-  (Khung lock ở PHẦN 3 bao quanh `handle_command`, nên trong PHẦN 2 cứ `return` thoải mái.)
+  Cách an toàn: trong lock chỉ ghi phản hồi vào biến `response`, unlock rồi mới `send` + `return`.
 - 2 mutex trở lên: luôn khoá theo **cùng một thứ tự** (vd theo chỉ số tăng dần) để tránh deadlock.
 - Đếm số client (`number_of_clients++/--`) cũng là dữ liệu chung → trong lock.
 
 ---
 
-## select()
-
-```c
-fd_set readfds;
-while (1) {
-    FD_ZERO(&readfds);                 // select() SỬA readfds -> dựng lại MỖI vòng
-    FD_SET(listener, &readfds);
-    int maxfd = listener;
-    for (mỗi client i) { FD_SET(fd[i], &readfds); if (fd[i] > maxfd) maxfd = fd[i]; }
-
-    select(maxfd + 1, &readfds, NULL, NULL, NULL);     // chặn tới khi có fd sẵn sàng
-
-    if (FD_ISSET(listener, &readfds)) { accept ... thêm vào danh sách }
-    for (mỗi client i) if (FD_ISSET(fd[i], &readfds)) { recv; n <= 0 -> close + xoá khỏi danh sách }
-}
-```
-
-| Macro | Ý nghĩa |
-|---|---|
-| `FD_ZERO(&s)` | xoá hết |
-| `FD_SET(fd, &s)` | thêm fd |
-| `FD_CLR(fd, &s)` | bỏ fd |
-| `FD_ISSET(fd, &s)` | fd có sẵn sàng? |
-
-- Tham số 1 là `maxfd + 1`, không phải số lượng fd.
-- Timeout: `struct timeval tv = {1, 0}; select(..., &tv)` → trả 0 khi hết 1 giây (dựng lại `tv` mỗi vòng).
-- `STDIN_FILENO` (= 0) cũng cho vào `select` được → client vừa đọc bàn phím vừa nghe server (`templates/client_select.c`).
-
-## Chọn kỹ thuật nào?
-
-| | pthread + mutex | select |
-|---|---|---|
-| Viết logic | tuần tự, dễ hiểu | giống hệt (khung đã tách) |
-| Dữ liệu chung | cần mutex (khung lock sẵn) | không cần — 1 luồng |
-| Bộ đệm mỗi client | biến cục bộ trong luồng | phải để trong struct mỗi client |
-| Broadcast cho mọi client | duyệt `sessions[]` trong lock | duyệt `sessions[]` |
-| Một lệnh chạy lâu (sleep) | chỉ chặn client đó | chặn **mọi** client |
-
-Cả hai đều đạt điểm "phục vụ đồng thời 32 client". Khung có sẵn cả hai, PHẦN 1/2 dùng chung.
-
 ## Lỗi `bind: Address already in use`
 
-Server vừa tắt, cổng còn ở TIME_WAIT. Khung đã đặt `SO_REUSEADDR`. Nếu vẫn lỗi: server cũ còn chạy →
+Server vừa tắt, cổng còn ở TIME_WAIT. Đợi ~1 phút, đổi cổng, hoặc thêm trước `bind`: `int yes = 1; setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));`. Server cũ còn chạy →
 `pkill server` hoặc đổi cổng.
 
 ## SIGPIPE
 
 `send()` tới socket mà client đã đóng → Linux gửi tín hiệu SIGPIPE → **server chết im lặng**.
-Khung gọi `signal(SIGPIPE, SIG_IGN);` ở đầu `main` → `send` chỉ trả -1. (Hoặc `send(..., MSG_NOSIGNAL)`.)
+Khung: `send_str` dùng `MSG_NOSIGNAL` → `send` chỉ trả -1. Lưu ý: các `send(..., 0)` trực tiếp (dòng LIST, phản hồi ORDER) không có cờ này. Cách chặn hết một lần: `signal(SIGPIPE, SIG_IGN);` đầu `main` (`#include <signal.h>`).

@@ -1,128 +1,98 @@
-/*
- * ============================================================
- *  KHUNG CLIENT TCP — kiểu hỏi/đáp (gõ 1 lệnh -> đọc đủ phản hồi)
- * ============================================================
- *  Cách dùng:  cp templates/client.c client.c   rồi sửa chỗ [SỬA]
- *  Biên dịch:  gcc -Wall -o client client.c
- *  Chạy:       ./client 127.0.0.1 9000
- *
- *  Điểm mấu chốt: đọc THEO DÒNG bằng recv_line() có bộ đệm riêng,
- *  không bao giờ giả định 1 lần recv() = 1 phản hồi.
- * ============================================================
- */
+// TODO: tự #include các thư viện cần dùng (gợi ý: stdio, stdlib, string, unistd, arpa/inet, sys/socket)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
 #include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
-
-#define BUF_SIZE 4096
-#define HAS_GREETING 1      /* [SỬA] server gửi "200 OK" khi vừa kết nối? 1 = có, 0 = không */
-
-/* ---------- đọc 1 dòng từ socket ----------
- * Bộ đệm static giữ phần thừa giữa các lần gọi (TCP có thể gộp nhiều dòng
- * vào 1 lần recv, hoặc cắt 1 dòng thành nhiều lần).
- * Trả về độ dài dòng (đã bỏ \n, \r), -1 nếu server đóng kết nối. */
-char rbuf[BUF_SIZE];
-int  rlen = 0;
-
-int recv_line(int fd, char *out, int size) {
-    while (1) {
-        char *nl = memchr(rbuf, '\n', rlen);
-        if (nl != NULL) {
-            int linelen = nl - rbuf;                   /* không tính '\n' */
-            int copy = linelen < size - 1 ? linelen : size - 1;
-            memcpy(out, rbuf, copy);
-            out[copy] = '\0';
-            if (copy > 0 && out[copy - 1] == '\r') out[--copy] = '\0';
-            rlen -= linelen + 1;
-            memmove(rbuf, nl + 1, rlen);               /* dồn phần còn lại */
-            return copy;
-        }
-        if (rlen >= BUF_SIZE) rlen = 0;                /* dòng quá dài: bỏ */
-        int n = recv(fd, rbuf + rlen, BUF_SIZE - rlen, 0);
-        if (n <= 0) return -1;
-        rlen += n;
-    }
-}
-
-/* [SỬA] Sau dòng phản hồi đầu tiên, còn phải đọc thêm dòng nào không?
- *  cmd   = từ đầu tiên của lệnh đã gõ (vd "LIST")
- *  first = dòng phản hồi đầu tiên (vd "200 OK")
- *  Trả 1 nếu phản hồi là KHỐI nhiều dòng kết thúc bằng "END". */
-int is_block_reply(const char *cmd, const char *first) {
-    if (strcmp(cmd, "LIST") == 0 && strncmp(first, "200", 3) == 0) return 1;
-    return 0;
-}
+#include <sys/socket.h>
+#define MAX_BUFFER 2048
 
 int main(int argc, char *argv[]) {
     if (argc != 3) {
         fprintf(stderr, "usage: %s <server_ip> <port>\n", argv[0]);
         return 1;
     }
-
-    int sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (sock < 0) { perror("socket"); return 1; }
+    // TODO: socket, inet_addr(argv[1]), connect (lỗi -> perror + thoát mã khác 0)
+    int client_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (client_socket == -1) {
+        perror("socket");
+        exit(EXIT_FAILURE);
+    }
 
     struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons(atoi(argv[2]));
     addr.sin_addr.s_addr = inet_addr(argv[1]);
-    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+
+    if (connect(client_socket, (struct sockaddr*)&addr, sizeof(addr)) == -1) {
         perror("connect");
-        close(sock);
-        return 1;
+        close(client_socket);
+        exit(EXIT_FAILURE);
     }
-
-    char line[BUF_SIZE];
-    if (HAS_GREETING) {
-        if (recv_line(sock, line, sizeof(line)) < 0) {
-            printf("Server closed connection\n");
-            close(sock);
-            return 1;
-        }
-        printf("%s\n", line);
-        if (strncmp(line, "200", 3) != 0) {            /* vd 503 SERVER_BUSY */
-            close(sock);
-            return 0;
-        }
+    // TODO: đọc dòng chào của server, in ra; nếu không phải 200 thì close + thoát mã 0
+    // TODO: vòng lặp: fgets từ bàn phím -> gửi (đủ '\n') -> đọc đủ phản hồi -> in
+    //       (LIST thành công: đọc tới dòng END; QUIT: thoát sau phản hồi)
+    // Gợi ý: dùng lại hàm read_line của bài tcp-read-block.
+    char sock_buffer[2048];
+    // đọc dòng chào
+    int bytes_recv = recv(client_socket, sock_buffer, sizeof(sock_buffer) - 1, 0);
+    if (bytes_recv <= 0 || strncmp(sock_buffer, "200", 3) != 0) {
+        close(client_socket);
+        exit(EXIT_FAILURE);
     }
+    printf("200 OK\n");
 
-    char input[BUF_SIZE];
-    while (fgets(input, sizeof(input), stdin) != NULL) {   /* Ctrl+D -> thoát */
-        input[strcspn(input, "\r\n")] = '\0';              /* bỏ '\n' của fgets */
-        if (input[0] == '\0') continue;                     /* bỏ qua dòng trống */
+    int buffered_len = 0;
+    bool can_send = true;
+    bool skipping = false;
+    bool client_quit = false;
+    char in_buffer[2048];
 
-        /* gửi lệnh + '\n' (giao thức theo dòng) */
-        char msg[BUF_SIZE + 2];
-        snprintf(msg, sizeof(msg), "%s\n", input);
-        if (send(sock, msg, strlen(msg), 0) < 0) { perror("send"); break; }
-
-        /* lấy từ đầu tiên của lệnh để biết kiểu phản hồi */
-        char cmd[64] = "";
-        sscanf(input, "%63s", cmd);
-
-        /* dòng phản hồi đầu tiên */
-        if (recv_line(sock, line, sizeof(line)) < 0) {
-            printf("Server closed connection\n");
-            break;
+    while (1) {
+        // đọc từ bàn phím stdin
+        if (can_send) {
+            fgets(in_buffer, sizeof(in_buffer), stdin);
+            send(client_socket, in_buffer, strlen(in_buffer), 0);
+            can_send = false;
         }
-        printf("%s\n", line);
+        // char *end = strchr(in_buffer, '\n');
+        // if (end == NULL) {
+        //     in_buffer[strlen(in_buffer)] = '\n';
+        // }
+        int bytes_recv = recv(client_socket, sock_buffer, sizeof(sock_buffer) - buffered_len - 1, 0);
+        if (bytes_recv <= 0) break;
+        buffered_len += bytes_recv;
+        sock_buffer[buffered_len] = '\0';
 
-        /* khối nhiều dòng: đọc tới END */
-        if (is_block_reply(cmd, line)) {
-            while (recv_line(sock, line, sizeof(line)) >= 0) {
-                printf("%s\n", line);
-                if (strcmp(line, "END") == 0) break;
+        char *line_start = sock_buffer;
+        char *line_end;
+
+        while (1) {
+            line_end = strchr(line_start, '\n');
+            if (line_end == NULL) break;
+            *line_end = '\0';
+
+            if (line_end > line_start && line_end[-1] == '\r') line_end[-1] = '\0';
+            if (strcmp(in_buffer, "LIST") == 0) {
+                if (strcmp(line_start, "END") == 0 || strcmp(line_start, "200 OK") != 0) can_send = true;
             }
+            else can_send = true;
+            if (strcmp(in_buffer, "QUIT") == 0 && strcmp(line_start, "200 OK") == 0) client_quit = true;
+            printf("%s\n", line_start);
+
+            line_start = line_end + 1;
         }
 
-        if (strcmp(cmd, "QUIT") == 0 && strncmp(line, "200", 3) == 0) break;
-    }
+        if (client_quit) break;
 
-    close(sock);
+        buffered_len -= (line_start - sock_buffer);
+        memmove(sock_buffer, line_start, buffered_len);
+
+        if (buffered_len >= MAX_BUFFER - 1) {
+            buffered_len = 0;
+        }
+    }
+    close(client_socket);
     return 0;
 }
